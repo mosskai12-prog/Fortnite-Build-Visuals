@@ -17,7 +17,7 @@ There is not yet a verified method in this project for changing **only player-bu
 
 ## Current status
 
-The first version is a local preset-workspace prototype. It lets you create, rename, duplicate, delete, and select notes/presets, with undo/redo and a local JSON data file. It does not change Fortnite settings yet.
+The current version is a local preset-workspace app. It lets you create, edit, duplicate, delete, and select profiles, with undo/redo, JSON backup export, and validated backup import/restore. Before restoring a backup, it creates a timestamped safety copy of the current workspace under `%LOCALAPPDATA%\\FortniteBuildVisuals\\backups\\`. It does not change Fortnite settings yet.
 
 ## Run
 
