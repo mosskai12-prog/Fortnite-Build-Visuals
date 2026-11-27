@@ -5,22 +5,25 @@ import os
 import sys
 import uuid
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QAction, QFont
+from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
-    QApplication, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-    QPushButton, QPlainTextEdit, QSplitter, QVBoxLayout, QWidget
+    QApplication, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow,
+    QMessageBox, QPushButton, QPlainTextEdit, QSplitter, QVBoxLayout, QWidget
 )
 
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "FortniteBuildVisuals"
 DATA_FILE = APP_DIR / "workspace.json"
+BACKUP_DIR = APP_DIR / "backups"
 
 
 def starter_data():
     return {
+        "schema_version": 1,
         "profiles": [{
             "id": str(uuid.uuid4()),
             "name": "Default research profile",
@@ -29,6 +32,33 @@ def starter_data():
         }],
         "selected": None
     }
+
+
+def validate_workspace(value):
+    if not isinstance(value, dict) or not isinstance(value.get("profiles"), list):
+        raise ValueError("This file is not a Fortnite Build Visuals workspace backup.")
+    if len(value["profiles"]) > 200:
+        raise ValueError("The backup contains too many profiles (maximum 200).")
+    cleaned = []
+    for item in value["profiles"]:
+        if not isinstance(item, dict):
+            raise ValueError("A profile entry is invalid.")
+        name = item.get("name")
+        description = item.get("description", "")
+        notes = item.get("notes", "")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Every profile must have a name.")
+        if not all(isinstance(x, str) for x in (description, notes)):
+            raise ValueError("Profile descriptions and notes must be text.")
+        cleaned.append({
+            "id": str(uuid.uuid4()),
+            "name": name.strip()[:100],
+            "description": description[:500],
+            "notes": notes[:20000],
+        })
+    if not cleaned:
+        raise ValueError("The backup has no profiles.")
+    return {"schema_version": 1, "profiles": cleaned, "selected": None}
 
 
 class ProfileDialog(QDialog):
@@ -63,8 +93,8 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Fortnite Build Visuals")
-        self.resize(980, 640)
-        self.setMinimumSize(780, 520)
+        self.resize(1020, 680)
+        self.setMinimumSize(820, 560)
         self.data = self.load_data()
         self.history = []
         self.redo_stack = []
@@ -91,8 +121,8 @@ class MainWindow(QMainWindow):
         outer.addLayout(header)
 
         warning = QLabel(
-            "Research status: no verified builds-only graphics method yet. "
-            "This version manages notes and presets only; it does not apply Fortnite tweaks."
+            "Builds-only method not verified. This app does not currently change Fortnite graphics. "
+            "It can safely manage and restore your local profiles."
         )
         warning.setWordWrap(True)
         warning.setObjectName("warning")
@@ -133,14 +163,17 @@ class MainWindow(QMainWindow):
         self.notes = QPlainTextEdit()
         self.notes.setReadOnly(True)
         right_layout.addWidget(self.notes, 1)
+
         edit_row = QHBoxLayout()
         self.edit_btn = QPushButton("Edit profile")
         self.export_btn = QPushButton("Export backup")
+        self.import_btn = QPushButton("Import / restore backup")
         edit_row.addWidget(self.edit_btn)
         edit_row.addWidget(self.export_btn)
+        edit_row.addWidget(self.import_btn)
         right_layout.addLayout(edit_row)
         splitter.addWidget(right)
-        splitter.setSizes([300, 640])
+        splitter.setSizes([300, 680])
 
         footer = QHBoxLayout()
         self.undo_btn = QPushButton("Undo")
@@ -148,7 +181,7 @@ class MainWindow(QMainWindow):
         footer.addWidget(self.undo_btn)
         footer.addWidget(self.redo_btn)
         footer.addStretch()
-        save_label = QLabel("Changes save automatically on this PC")
+        save_label = QLabel(f"Auto-saved locally • Backups: {BACKUP_DIR}")
         save_label.setObjectName("muted")
         footer.addWidget(save_label)
         outer.addLayout(footer)
@@ -158,6 +191,7 @@ class MainWindow(QMainWindow):
         self.delete_btn.clicked.connect(self.delete_profile)
         self.edit_btn.clicked.connect(self.edit_profile)
         self.export_btn.clicked.connect(self.export_backup)
+        self.import_btn.clicked.connect(self.import_backup)
         self.undo_btn.clicked.connect(self.undo)
         self.redo_btn.clicked.connect(self.redo)
 
@@ -185,10 +219,13 @@ class MainWindow(QMainWindow):
         if DATA_FILE.exists():
             try:
                 loaded = json.loads(DATA_FILE.read_text(encoding="utf-8"))
-                if isinstance(loaded.get("profiles"), list):
-                    return loaded
-            except (OSError, json.JSONDecodeError):
-                pass
+                return validate_workspace(loaded)
+            except (OSError, json.JSONDecodeError, ValueError):
+                QMessageBox.warning(
+                    self, "Workspace could not be loaded",
+                    "The saved workspace is invalid. A fresh workspace will be created. "
+                    "Your old file has not been deleted."
+                )
         return starter_data()
 
     def save_data(self):
@@ -196,6 +233,19 @@ class MainWindow(QMainWindow):
         temp = DATA_FILE.with_suffix(".tmp")
         temp.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
         temp.replace(DATA_FILE)
+
+    def create_safety_backup(self):
+        if not DATA_FILE.exists():
+            return None
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        destination = BACKUP_DIR / f"before-restore-{stamp}.json"
+        counter = 1
+        while destination.exists():
+            destination = BACKUP_DIR / f"before-restore-{stamp}-{counter}.json"
+            counter += 1
+        destination.write_text(DATA_FILE.read_text(encoding="utf-8"), encoding="utf-8")
+        return destination
 
     def checkpoint(self):
         self.history.append(deepcopy(self.data))
@@ -287,11 +337,55 @@ class MainWindow(QMainWindow):
         self.refresh_list()
 
     def export_backup(self):
-        from PyQt6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getSaveFileName(self, "Export workspace backup", "fortnite-build-visuals-backup.json", "JSON files (*.json)")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export workspace backup", "fortnite-build-visuals-backup.json",
+            "JSON files (*.json)"
+        )
         if path:
-            Path(path).write_text(json.dumps(self.data, indent=2), encoding="utf-8")
-            QMessageBox.information(self, "Backup exported", "Your local workspace backup was exported.")
+            try:
+                Path(path).write_text(json.dumps(self.data, indent=2), encoding="utf-8")
+                QMessageBox.information(self, "Backup exported", f"Backup saved to:\n{path}")
+            except OSError as exc:
+                QMessageBox.critical(self, "Export failed", str(exc))
+
+    def import_backup(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select a workspace backup", str(Path.home()), "JSON files (*.json)"
+        )
+        if not path:
+            return
+        try:
+            if Path(path).stat().st_size > 2_000_000:
+                raise ValueError("The selected file is too large.")
+            imported = validate_workspace(json.loads(Path(path).read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError, ValueError) as exc:
+            QMessageBox.critical(self, "Backup not imported", f"This backup could not be used:\n{exc}")
+            return
+
+        answer = QMessageBox.question(
+            self, "Restore backup?",
+            "This replaces the profiles currently in the app. "
+            "A safety copy of your current workspace will be created first. Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            safety_copy = self.create_safety_backup()
+            self.checkpoint()
+            self.data = imported
+            self.save_data()
+            self.refresh_list()
+            if safety_copy:
+                QMessageBox.information(
+                    self, "Backup restored",
+                    f"Your profiles have been restored.\n\nPrevious workspace safety copy:\n{safety_copy}"
+                )
+            else:
+                QMessageBox.information(self, "Backup restored", "Your profiles have been restored.")
+        except OSError as exc:
+            QMessageBox.critical(self, "Restore failed", f"Could not save the restored workspace:\n{exc}")
 
     def undo(self):
         if not self.history:
